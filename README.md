@@ -11,9 +11,10 @@ Webhook failures can leave order systems out of sync: a broken signature check c
 - Timestamped HMAC-SHA256 verification over the exact raw body, constant-time digest comparison, and a five-minute replay window.
 - Strict payload validation and normalization into a small internal event shape.
 - SQLite-backed event identity, processing state, and durable attempt history.
-- Duplicate acceptance without duplicate downstream processing.
+- Identical event retries are accepted without duplicate downstream processing; reuse of an event ID for different normalized content returns a conflict.
 - A deterministic fake CRM with success, transient, and permanent outcomes; exponential retry scheduling; and terminal dead-letter handling.
-- A local CLI path to retry a dead-lettered event.
+- Globally monotonic attempt numbers, per-cycle retry limits, and a local CLI path that starts a fresh bounded retry cycle for dead-lettered events.
+- Per-event containment for downstream exceptions and safe handling of persistence failures.
 - Bounded error responses, redacted structured logs, readiness checks, and automated tests.
 
 ## Architecture
@@ -31,6 +32,10 @@ flowchart LR
 ```
 
 The receiver makes the first delivery attempt after durable acceptance. Later attempts are picked up by a small in-process poller. The single-process design keeps the demonstration easy to inspect; it does not provide distributed worker coordination.
+
+An identical normalized event ID and payload is treated as a provider retry. If an event ID arrives with different normalized content, the receiver returns HTTP 409 and does not process that payload. This distinguishes safe delivery retries from a provider identity collision or changed event body.
+
+Attempt numbers increase for the full event history. Each attempt also records its retry cycle and its number within that cycle. The normal maximum applies per cycle; a dead-letter retry starts a new cycle without removing or renumbering prior history. The local CLI reports both cycle attempts and total attempts.
 
 ## Quick start
 
@@ -81,7 +86,7 @@ npm run demo
 npm audit --omit=dev
 ```
 
-Vitest and Supertest cover signature checking, replay protection, payload validation and normalization, idempotency, scheduling, success and dead-letter workflows, health/readiness, request size limits, and non-disclosure in responses. The CI workflow runs lint, typecheck, tests, and build on Node 22.
+Vitest and Supertest cover signature checking, replay protection, payload validation and normalization, identical duplicate and conflicting-ID behavior, monotonic attempt history, per-cycle retry allowances, downstream exception containment, store failures, health/readiness, request size limits, and non-disclosure. CI runs the Node checks, builds the Docker image, and smoke-tests health and readiness using a fake CI-only secret; it does not publish the image.
 
 ## Security controls
 
@@ -102,10 +107,10 @@ This is a compact demonstration, not a drop-in production service. The sample pr
 ```text
 src/                 HTTP app, signature, validation, persistence, processor, CLI, demo
 test/                Unit and integration tests
-docs/                 Case study, architecture, and security notes
+docs/                Case study, architecture, and security notes
 .github/workflows/    Continuous integration
- Dockerfile           Multi-stage production image
-PLAN.md               Implementation plan and project specification
+Dockerfile            Multi-stage production image
+PLAN.md               Project specification
 PORTFOLIO.md          Draft portfolio entry
 ```
 

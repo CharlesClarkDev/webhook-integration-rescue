@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
     "start": "node --env-file-if-exists=.env dist/server.js",
-    "demo": "tsx src/demo.ts",
+    "demo": "node --import tsx src/demo.ts",
     "retry-dead-letter": "node --env-file-if-exists=.env --import tsx src/cli.ts retry-dead-letter",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",

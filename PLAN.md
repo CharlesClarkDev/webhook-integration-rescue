@@ -1,29 +1,19 @@
-# Implementation plan
-
-1. Establish a minimal Node 22 / TypeScript / Express application with SQLite event persistence, focused validation, structured logging, and a deterministic simulated downstream service.
-2. Implement raw-body HMAC and timestamp verification, normalization, durable idempotency and attempt history, exponential retry scheduling, dead-lettering, safe local manual retry, and health/readiness routes.
-3. Add deterministic CLI demo scenarios, Vitest/Supertest unit and integration tests, production Docker packaging, GitHub Actions CI, and client-facing project documentation.
-4. Install from the lockfile and run lint, typecheck, tests, production build, demo, and npm audit. Build/smoke-test the container if Docker is available.
-5. Review repository contents for secrets/personal data, inspect the complete diff, run `git diff --check`, confirm branch/author/no remote, and create one local initial commit if all required checks pass.
-
 # Project specification
 
-## Identity and boundary
+Webhook Integration Rescue is an original demonstration project and technical case study for the CharlesClarkDev freelance portfolio. It is not client work. All provider data and downstream behavior are fake and local.
 
-Webhook Integration Rescue is an original demonstration project and technical case study for the CharlesClarkDev freelance portfolio. It is not client work. All provider data and downstream behavior are fake and local. Do not create a remote or publish/push this repository.
+## Runtime and components
 
-## Runtime and structure
+The project uses Node.js 22, TypeScript, Express, SQLite, Zod, Pino, Vitest, and Supertest. The HTTP receiver, durable event store, retry processor, local operator CLI, and deterministic demonstration share a small application boundary.
 
-Use the installed Node.js 22.23.5 runtime with npm, strict TypeScript, Express, SQLite durable storage, Zod, Pino, Vitest, and Supertest. Keep production dependencies small and use deterministic database initialization. The HTTP server and CLI share application services and are independently testable.
+## Event contract
 
-## Functional contract
+`POST /webhooks/orders` verifies a timestamped HMAC-SHA256 over the exact raw body, validates the provider payload, and normalizes it into an internal order event. Event IDs are unique. An identical normalized retry is accepted without reprocessing; reuse of an ID with different normalized content is rejected with HTTP 409 and does not replace the stored event.
 
-`POST /webhooks/orders` authenticates an exact raw JSON body with timestamped HMAC-SHA256, constant-time comparison, and a documented replay tolerance. It enforces a bounded body size, validates provider input, requires an event ID, normalizes safe internal order-event data, and avoids logging secrets or complete payloads. SQLite provides unique event IDs, processing state, and durable attempt records. Repeated events receive an accepted duplicate response without reprocessing. A simulated downstream adapter supports deterministic success, transient, and permanent outcomes; bounded exponential retries terminate in dead-letter state. A local CLI retries dead letters safely. `/health` reports liveness and `/ready` confirms required configuration and SQLite access.
+## Delivery and recovery
 
-## Acceptance and handoff
+SQLite stores event state and an auditable attempt history. Attempt numbers increase globally for an event, while every attempt also records its retry cycle and position within that cycle. The configured retry maximum applies per cycle. Manual retry starts a new cycle only for a dead-lettered event and preserves all earlier attempt records. Downstream exceptions are treated as sanitized transient failures; store errors are handled without exposing exception details.
 
-The `npm run demo` script presents, in a controlled local run, successful processing, duplicate suppression, invalid signature rejection, stale replay rejection, transient retry recovery, permanent-failure dead lettering, and manual retry. Tests cover security, schema/normalization, idempotency, persistence, retry and DLQ workflows, operational endpoints, and redaction. Documentation includes architecture, security, limitations, a clearly disclosed case study, portfolio draft, and reproducible commands. Required checks: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, `npm run demo`, `npm audit --omit=dev`; Docker build and smoke test when available.
+## Operations and scope
 
-## Decisions to document
-
-Keep this compact and single-process. SQLite is appropriate for a local, understandable demonstration, while production multi-instance delivery would need a shared queue/worker and operational database. Keep retries deterministic and expose no unauthenticated production diagnostics. Manual retry is a local operator action, not an HTTP endpoint.
+`GET /health` reports liveness and `GET /ready` confirms configuration and SQLite availability. The deterministic demo covers normal delivery, duplicates, signature and replay rejection, retry recovery, dead lettering, and manual retry. The single-process SQLite design is intended to be easy to inspect; a real multi-instance integration would require shared storage or queueing, worker coordination, provider-specific validation, and operational controls suited to that environment.

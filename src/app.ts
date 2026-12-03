@@ -1,4 +1,5 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
+import type { Logger } from 'pino';
 import { createSafeLogger } from './logging.js';
 import { ZodError } from 'zod';
 import type { Config } from './config.js';
@@ -7,17 +8,20 @@ import { EventProcessor, DeterministicCrm } from './processor.js';
 import { verifySignature } from './signature.js';
 import { EventStore } from './store.js';
 
-export function createApplication(options: { config: Config; store: EventStore; processor: EventProcessor; crm: DeterministicCrm; now?: () => number }) {
+export function createApplication(options: { config: Config; store: EventStore; processor: EventProcessor; crm: DeterministicCrm; now?: () => number; logger?: Logger }) {
   const { config, store, processor, crm } = options;
   const now = options.now ?? (() => Date.now());
-  const logger = createSafeLogger();
+  const logger = options.logger ?? createSafeLogger();
   const app = express();
   app.disable('x-powered-by');
 
   app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
   app.get('/ready', (_req, res) => {
     try { store.check(); return res.status(200).json({ status: 'ready', checks: { configuration: 'ok', database: 'ok' } }); }
-    catch { return res.status(503).json({ status: 'not_ready', checks: { configuration: 'ok', database: 'unavailable' } }); }
+    catch {
+      logger.warn({ category: 'readiness_store_check_failed' }, 'SQLite readiness check failed.');
+      return res.status(503).json({ status: 'not_ready', checks: { configuration: 'ok', database: 'unavailable' } });
+    }
   });
 
   app.post('/webhooks/orders', express.raw({ type: 'application/json', limit: '64kb' }), (req: Request, res: Response) => {
@@ -41,13 +45,17 @@ export function createApplication(options: { config: Config; store: EventStore; 
     }
     const event = normalizeOrder(parsed.data);
     try {
-      const accepted = store.accept(event, now());
-      if (!accepted) return res.status(200).json({ accepted: true, duplicate: true, eventId: event.eventId });
+      const acceptance = store.accept(event, now());
+      if (acceptance === 'duplicate') return res.status(200).json({ accepted: true, duplicate: true, eventId: event.eventId });
+      if (acceptance === 'conflict') {
+        logger.warn({ eventId: event.eventId, category: 'event_id_payload_conflict' }, 'Webhook event ID was reused with different normalized content.');
+        return res.status(409).json({ error: 'Event ID is already associated with different content.' });
+      }
       processor.runDue(now());
       const stored = store.get(event.eventId);
       return res.status(202).json({ accepted: true, duplicate: false, eventId: event.eventId, status: stored?.status ?? 'queued' });
-    } catch (error) {
-      logger.error({ eventId: event.eventId, error: error instanceof Error ? error.name : 'unknown' }, 'Webhook persistence or processing failed.');
+    } catch {
+      logger.error({ eventId: event.eventId, category: 'event_acceptance_failed' }, 'Webhook event could not be accepted.');
       return res.status(503).json({ error: 'Event could not be accepted. Retry later.' });
     }
   });
@@ -55,7 +63,7 @@ export function createApplication(options: { config: Config; store: EventStore; 
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err instanceof Error && 'type' in err && err.type === 'entity.too.large') return res.status(413).json({ error: 'Request body exceeds the 64 KB limit.' });
     if (err instanceof ZodError) return res.status(400).json({ error: 'Invalid request.' });
-    logger.warn({ error: err instanceof Error ? err.name : 'unknown' }, 'Request failed.');
+    logger.warn({ category: 'request_error' }, 'Request failed.');
     void next;
     return res.status(400).json({ error: 'Invalid request.' });
   });

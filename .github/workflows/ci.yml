@@ -16,3 +16,35 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Build container image
+        run: docker build --tag webhook-integration-rescue:ci .
+      - name: Smoke test container
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          container_name="webhook-integration-rescue-ci-${GITHUB_RUN_ID}"
+          trap 'docker rm --force "$container_name" >/dev/null 2>&1 || true' EXIT
+
+          docker run --detach \
+            --name "$container_name" \
+            --publish 127.0.0.1::3000 \
+            --env WEBHOOK_SECRET=ci-only-fake-secret-not-for-real-use \
+            --env DATABASE_PATH=/tmp/webhooks-ci.db \
+            webhook-integration-rescue:ci
+
+          port_mapping="$(docker port "$container_name" 3000/tcp)"
+          port="${port_mapping##*:}"
+          base_url="http://127.0.0.1:${port}"
+          ready=0
+          for attempt in $(seq 1 30); do
+            if curl --connect-timeout 1 --max-time 2 --fail --silent "$base_url/ready"; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$ready" != 1 ]]; then
+            docker logs "$container_name"
+            exit 1
+          fi
+          curl --connect-timeout 1 --max-time 2 --fail --silent "$base_url/health"

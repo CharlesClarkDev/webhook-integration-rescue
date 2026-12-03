@@ -47,20 +47,25 @@ try {
   const transient = payload('evt-demo-transient', 'ord-demo-transient');
   crm.configure('ord-demo-transient', [{ kind: 'transient_failure', message: 'Simulated temporary CRM outage.' }, { kind: 'success' }]);
   const transientResponse = await send(transient);
-  const initialAttempt = store.get(transient.id)?.attempts ?? 0;
+  const initialAttempt = store.get(transient.id)?.cycleAttempts ?? 0;
   processor.runDue(baseTime + config.retryBaseDelayMs + 1);
-  line('Transient then recovery', `${transientResponse.status}; attempts ${initialAttempt} → ${store.get(transient.id)?.attempts}; ${store.get(transient.id)?.status}`);
+  const recovered = store.get(transient.id);
+  line('Transient then recovery', `${transientResponse.status}; cycle attempts ${initialAttempt} → ${recovered?.cycleAttempts}; total ${recovered?.totalAttempts}; ${recovered?.status}`);
 
   const permanent = payload('evt-demo-permanent', 'ord-demo-permanent');
   crm.configure('ord-demo-permanent', [{ kind: 'permanent_failure', message: 'Simulated invalid CRM account.' }, { kind: 'success' }]);
   await send(permanent);
-  line('Permanent failure', `${store.get(permanent.id)?.status}; attempts ${store.get(permanent.id)?.attempts}`);
+  const failed = store.get(permanent.id);
+  line('Permanent failure', `${failed?.status}; cycle ${failed?.cycleNumber}; cycle attempts ${failed?.cycleAttempts}; total ${failed?.totalAttempts}`);
   const cli = spawnSync(process.execPath, ['--import', 'tsx', 'src/cli.ts', 'retry-dead-letter', permanent.id], {
-    cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, WEBHOOK_SECRET: secret, DATABASE_PATH: dbPath },
+    cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, WEBHOOK_SECRET: secret, DATABASE_PATH: dbPath, MAX_ATTEMPTS: String(config.maxAttempts), RETRY_BASE_DELAY_MS: String(config.retryBaseDelayMs) },
   });
   if (cli.status !== 0) throw new Error(`Manual retry command failed: ${cli.stderr}`);
   line('Manual CLI retry', cli.stdout.trim());
-  line('After manual retry', `${store.get(permanent.id)?.status}; attempts ${store.get(permanent.id)?.attempts}`);
+  const retried = store.get(permanent.id);
+  const history = store.attempts(permanent.id).map((attempt) => attempt.attemptNumber).join(', ');
+  line('After manual retry', `${retried?.status}; cycle ${retried?.cycleNumber}; cycle attempts ${retried?.cycleAttempts}/${config.maxAttempts}; total attempts ${retried?.totalAttempts}`);
+  line('Recorded attempt history', `[${history}]`);
   console.log('\nAll scenarios completed with an isolated temporary SQLite database.\n');
 } finally {
   store.close();
